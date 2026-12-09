@@ -185,6 +185,41 @@ def _annotate_failure(
         event["message"] = f"{existing}\n{tail}" if existing else tail
 
 
+def _log_outcome(state: JobState, event: dict[str, Any]) -> None:
+    """Log one line per finished job: how it ended and what it fetched.
+
+    A finished job leaves memory ``_GC_MAX_AGE_SECONDS`` after it ends. Before this line, only an
+    operator's cancel was logged, so once the record was gone nothing could say whether a job had
+    completed or failed. ``_emit`` calls this for every terminal event, and there is exactly one
+    per job, so each job gets exactly one line. A failure logs at WARNING so it can be grepped.
+
+    The counts come from ``state``, which the manager owns across retries. Today every terminal
+    event already carries those same counts, but not every one carries counts at all (a failure
+    before spawning has none), and reading ``state`` keeps the line right if that ever changes.
+    ``elapsed`` runs from the first slot, so it includes time spent paused. ``message`` is left
+    out on purpose: on a failure it carries up to 50 lines of the worker's stderr, and the job's
+    ``final_summary`` already keeps it.
+    """
+    status = str(event.get("type"))
+    elapsed = (
+        f"{time.time() - state.started_at:.0f}s" if state.started_at is not None else "not started"
+    )
+    logger.log(
+        logging.WARNING if status == "failed" else logging.INFO,
+        "job %s %s (%s%s): reason=%s exit_status=%s downloaded=%d skipped=%d elapsed=%s profile=%r",
+        state.id,
+        status,
+        state.platform,
+        ", anonymous" if state.anonymous else "",
+        event.get("reason"),
+        event.get("exit_status"),
+        state.downloaded,
+        state.skipped,
+        elapsed,
+        state.profile,
+    )
+
+
 class JobControlError(Exception):
     """A pause/resume/cancel request that does not apply to the job's current state."""
 
@@ -367,7 +402,6 @@ class JobManager:
                     "ts": time.time(),
                 },
             )
-        logger.info("job %s cancelled", job_id)
         return state
 
     def _require(self, job_id: str) -> JobState:
@@ -1166,6 +1200,8 @@ class JobManager:
         elif etype == "cancelled":
             state.status = JobStatus.CANCELLED
             state.final_summary = event
+        if etype in _TERMINAL_EVENTS:
+            _log_outcome(state, event)
 
         for sub in list(state.subscribers):
             try:

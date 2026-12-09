@@ -100,7 +100,10 @@ counts from the worker are not authoritative.
 **Exactly one terminal event per job** (`completed` | `failed` | `cancelled`), always. The manager
 synthesizes one if the worker dies silently or exhausts retries; `stalled`/`retrying`/`heartbeat`/
 `paused`/`resumed` are non-terminal. `cancelled` is terminal but is **not** a failure — the operator
-asked for it, the fetched files are kept, and the UI must not render it red.
+asked for it, the fetched files are kept, and the UI must not render it red. `_emit` logs one line
+per terminal event (`_log_outcome`: status, reason, counts, elapsed; WARNING on `failed`, and
+never `message`, which carries the stderr tail). GC drops a finished job after an hour, and from
+then on that line is the only record of how the job ended.
 
 **Pause is a real SIGSTOP, and the read loop — not `pause()` — owns the concurrency slot.**
 `pause()` signals the worker and flips the status; `_await_resume` releases the slot when the loop
