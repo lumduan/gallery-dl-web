@@ -15,7 +15,7 @@ version: 2
 updates:
   # ---- CI workflows ---------------------------------------------------------------------------
   # The ecosystem that motivated this file. Note Dependabot only tracks actions referenced by a
-  # version ref, which is why `astral-sh/setup-uv` is pinned to an exact `v10.0.1` in the workflows
+  # version ref, which is why `astral-sh/setup-uv` is pinned to an exact version in the workflows
   # (that action stopped publishing floating major tags after v7, so there is no `@v10` to follow).
   - package-ecosystem: "github-actions"
     directory: "/"
