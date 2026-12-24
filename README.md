@@ -206,7 +206,7 @@ npm run typecheck && npm run lint
 | GET    | `/api/jobs/{id}/zip`         | Download a job's files as a zip          |
 | GET    | `/api/settings`              | `{has_ig, has_fb}` (booleans only)       |
 | PUT    | `/api/settings/cookies`      | Set IG `sessionid` / FB cookies.txt      |
-| GET    | `/api/files`                 | List downloaded files                    |
+| GET    | `/api/files`                 | List the newest downloaded files         |
 | GET    | `/api/files/download?path=`  | Download one file (path-traversal-safe)  |
 | GET    | `/api/profiles`              | List profiles (avatar, image/video counts) |
 | GET    | `/api/profiles/{p}/{name}`   | Profile metadata + per-file thumb/file URLs |

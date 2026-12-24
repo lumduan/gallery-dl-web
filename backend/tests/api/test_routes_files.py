@@ -14,7 +14,7 @@ async def test_list_empty(app: FastAPI) -> None:
     ) as client:
         r = await client.get("/api/files")
     assert r.status_code == 200
-    assert r.json() == {"files": [], "total": 0, "truncated": False}
+    assert r.json() == {"files": [], "total": 0, "truncated": False, "refreshing": False}
 
 
 async def test_list_and_download(app: FastAPI, tmp_settings: Settings) -> None:

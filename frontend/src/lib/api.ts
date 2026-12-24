@@ -151,6 +151,8 @@ export interface FileListResponse {
   files: FileEntry[];
   total: number;
   truncated: boolean;
+  /** The index is still catching up with the disk: show this, then ask again. */
+  refreshing: boolean;
 }
 
 export async function listFiles(limit?: number): Promise<FileListResponse> {

@@ -40,13 +40,15 @@ async def list_files(
 ) -> FileListResponse:
     """The newest ``limit`` files, plus the real total.
 
-    The walk itself runs in a thread behind a short-lived cache (``files/index.py``). Doing it
-    inline here is what took the whole API down on a NAS-backed install: an event loop blocked in
-    ``os.walk`` serves nothing at all, `/health` included.
+    Answered from the saved index (``files/index.py``), never from a walk of the tree. While that
+    index is catching up, ``refreshing`` is true and the caller should ask again.
     """
-    entries = await index.entries()
+    listing = await index.newest(limit)
     return FileListResponse(
-        files=entries[:limit], total=len(entries), truncated=len(entries) > limit
+        files=listing.files,
+        total=listing.total,
+        truncated=listing.total > limit,
+        refreshing=listing.refreshing,
     )
 
 
