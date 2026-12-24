@@ -29,6 +29,10 @@ from gallery_dl_web.profiles.store import ProfileStore
 
 logger = logging.getLogger(__name__)
 
+# Thumbnails being made at once. Each holds a full decoded image in memory, and a browser opening a
+# large profile asks for dozens together.
+THUMBNAIL_SLOTS = 4
+
 
 class _SuppressHealthAccessLogs(logging.Filter):
     """Drop successful /health access-log lines.
@@ -132,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.cookie_store = CookieStore(settings.cookies_path)
     app.state.pacing_store = PacingStore(settings.data_dir / "pacing.json", settings)
     app.state.profile_store = ProfileStore(settings)
+    app.state.thumbnail_slots = asyncio.Semaphore(THUMBNAIL_SLOTS)
     app.state.file_index = FileIndex(
         settings.downloads_dir, settings.data_dir / "files-index.sqlite"
     )

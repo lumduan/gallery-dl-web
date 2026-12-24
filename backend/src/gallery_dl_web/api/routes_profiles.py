@@ -1,4 +1,10 @@
-"""Profile management routes: list, inspect, serve files/thumbnails, zip (with TTL), delete."""
+"""Profile management routes: list, inspect, serve files/thumbnails, zip (with TTL), delete.
+
+No handler touches the media folder itself: it is usually a NAS, and one slow call on the event loop
+holds up every request to the app. Each does so in ``asyncio.to_thread``. Plain ``def`` handlers
+would not do: those share a thread pool with every sync dependency, so a few slow ones would stall
+the other routes just the same.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +17,9 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
-from gallery_dl_web.api.deps import get_profile_store, get_settings
+from gallery_dl_web.api.deps import get_profile_store, get_settings, get_thumbnail_slots
 from gallery_dl_web.config import Settings
 from gallery_dl_web.profiles.store import ProfileStore
 from gallery_dl_web.profiles.thumbnails import get_or_generate, is_image
@@ -119,15 +125,19 @@ async def get_profile(
     name: str,
     store: ProfileStore = Depends(get_profile_store),
     settings: Settings = Depends(get_settings),
-) -> ProfileMetadata:
+) -> Response:
     platform = _require_platform(platform)
     name = _require_name(name)
-    if not _profile_dir(settings, platform, name).is_dir():
+    if not await asyncio.to_thread(_profile_dir(settings, platform, name).is_dir):
         raise HTTPException(status_code=404, detail="profile not found")
     meta = await store.load_or_rebuild(platform, name)
     if not meta:
         raise HTTPException(status_code=404, detail="profile has no media")
-    return _to_metadata(meta, platform, name)
+    # Rendered in the thread as well: a large profile is ~15k entries and 7 MB of JSON.
+    body = await asyncio.to_thread(
+        lambda: _to_metadata(meta, platform, name).model_dump_json().encode()
+    )
+    return Response(body, media_type="application/json")
 
 
 @router.get("/{platform}/{name}/file/{filename:path}")
@@ -139,9 +149,7 @@ async def get_file(
 ) -> FileResponse:
     platform = _require_platform(platform)
     name = _require_name(name)
-    full = _resolve_within(_profile_dir(settings, platform, name), filename)
-    if not full.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
+    full = await asyncio.to_thread(_media_file, settings, platform, name, filename)
     return FileResponse(full, filename=full.name)
 
 
@@ -151,18 +159,14 @@ async def get_thumb(
     name: str,
     filename: str,
     settings: Settings = Depends(get_settings),
+    slots: asyncio.Semaphore = Depends(get_thumbnail_slots),
 ) -> FileResponse:
     platform = _require_platform(platform)
     name = _require_name(name)
     if not is_image(filename):
         raise HTTPException(status_code=404, detail="no thumbnail for non-image")
-    src = _resolve_within(_profile_dir(settings, platform, name), filename)
-    if not src.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
-    try:
-        thumb = get_or_generate(settings, platform, name, Path(filename).name, src)
-    except Exception:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail="thumbnail generation failed") from None
+    async with slots:
+        thumb = await asyncio.to_thread(_thumbnail, settings, platform, name, filename)
     return FileResponse(thumb, media_type="image/jpeg")
 
 
@@ -175,7 +179,7 @@ async def get_zip(
     platform = _require_platform(platform)
     name = _require_name(name)
     pdir = _profile_dir(settings, platform, name)
-    if not pdir.is_dir():
+    if not await asyncio.to_thread(pdir.is_dir):
         raise HTTPException(status_code=404, detail="profile not found")
 
     zip_path = settings.data_dir / "zips" / f"{platform}_{name}.zip"
@@ -205,9 +209,26 @@ async def delete_profile(
 ) -> None:
     platform = _require_platform(platform)
     name = _require_name(name)
-    if not _profile_dir(settings, platform, name).exists():
+    if not await asyncio.to_thread(_profile_dir(settings, platform, name).exists):
         raise HTTPException(status_code=404, detail="profile not found")
     await store.delete(platform, name)
+
+
+def _media_file(settings: Settings, platform: str, name: str, filename: str) -> Path:
+    """Blocking: resolves and stats on the media folder. Called in a thread."""
+    full = _resolve_within(_profile_dir(settings, platform, name), filename)
+    if not full.is_file():
+        raise HTTPException(status_code=404, detail="file not found")
+    return full
+
+
+def _thumbnail(settings: Settings, platform: str, name: str, filename: str) -> Path:
+    """Blocking: reads and decodes the image when there is no fresh thumbnail."""
+    src = _media_file(settings, platform, name, filename)
+    try:
+        return get_or_generate(settings, platform, name, Path(filename).name, src)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail="thumbnail generation failed") from None
 
 
 def _profile_files(pdir: Path) -> list[Path]:
