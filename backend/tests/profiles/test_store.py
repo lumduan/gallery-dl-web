@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
+
+import pytest
 
 from gallery_dl_web.config import Settings
 from gallery_dl_web.profiles.store import ProfileStore
@@ -109,3 +112,91 @@ def test_delete_removes_url_username_archive(tmp_path: Path) -> None:
     asyncio.run(store.reconcile("facebook", "susan", archive_path=str(ap)))
     asyncio.run(store.delete("facebook", "susan"))
     assert not ap.exists()
+
+
+# --- the list reads a record once, not on every visit ---------------------------------------------
+
+
+@pytest.fixture
+def parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every record that was read and parsed, in order."""
+    names: list[str] = []
+    real = ProfileStore.load
+
+    def spy(self: ProfileStore, platform: str, name: str):  # noqa: ANN202
+        names.append(name)
+        return real(self, platform, name)
+
+    monkeypatch.setattr(ProfileStore, "load", spy)
+    return names
+
+
+async def _two_profiles(tmp_path: Path) -> ProfileStore:
+    _make_profile(tmp_path, "facebook", "susan", [("a.jpg", b"x")])
+    _make_profile(tmp_path, "instagram", "mike", [("b.jpg", b"y")])
+    store = ProfileStore(_settings(tmp_path))
+    await store.reconcile("facebook", "susan")
+    await store.reconcile("instagram", "mike")
+    return store
+
+
+async def test_only_a_changed_record_is_read_again(tmp_path: Path, parsed: list[str]) -> None:
+    store = await _two_profiles(tmp_path)
+    first = await store.list_all()
+    assert sorted(parsed) == ["mike", "susan"]
+    assert "images" not in first[0], "the file lists are what makes the records large"
+
+    parsed.clear()
+    assert await store.list_all() == first
+    assert parsed == []
+
+    (tmp_path / "data" / "downloads" / "facebook" / "susan" / "new.jpg").write_bytes(b"xx")
+    await store.reconcile("facebook", "susan")
+    counts = {p["name"]: p["image_count"] for p in await store.list_all()}
+    assert counts == {"susan": 2, "mike": 1}
+    assert parsed == ["susan"]
+
+
+async def test_lists_requested_together_read_each_record_once(
+    tmp_path: Path, parsed: list[str]
+) -> None:
+    store = await _two_profiles(tmp_path)
+    results = await asyncio.gather(*(store.list_all() for _ in range(5)))
+    assert sorted(parsed) == ["mike", "susan"]
+    assert all(r == results[0] and len(r) == 2 for r in results)
+
+
+async def test_a_deleted_profile_leaves_the_list(tmp_path: Path) -> None:
+    store = await _two_profiles(tmp_path)
+    await store.list_all()
+    await store.delete("facebook", "susan")
+    assert [p["name"] for p in await store.list_all()] == ["mike"]
+
+
+async def test_a_damaged_record_is_rebuilt_for_the_list(tmp_path: Path) -> None:
+    store = await _two_profiles(tmp_path)
+    store._meta_path("facebook", "susan").write_text("{not json")
+    assert sorted(p["name"] for p in await store.list_all()) == ["mike", "susan"]
+
+
+async def test_delete_waits_for_a_running_reconcile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise the reconcile, already past its walk, saves the deleted profile's record back."""
+    store = await _two_profiles(tmp_path)
+    walked, go_on = threading.Event(), threading.Event()
+    real = ProfileStore._save_atomic
+
+    def save(path: Path, data: dict[str, object]) -> None:
+        walked.set()
+        go_on.wait(10)
+        real(path, data)
+
+    monkeypatch.setattr(ProfileStore, "_save_atomic", staticmethod(save))
+    reconcile = asyncio.create_task(store.reconcile("facebook", "susan"))
+    await asyncio.to_thread(walked.wait, 10)
+    delete = asyncio.create_task(store.delete("facebook", "susan"))
+    await asyncio.wait({delete}, timeout=0.2)
+    go_on.set()
+    await asyncio.gather(reconcile, delete)
+    assert store.load("facebook", "susan") is None

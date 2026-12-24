@@ -399,6 +399,21 @@ Anything else that walks still needs `asyncio.to_thread` **and** single-flight: 
 loop removes the accidental serialisation the block used to provide. `routes_profiles.py`'s zip build
 threads both halves: it walks the profile *and* deflates every byte.
 
+**The profile routes follow the same rule, and each piece below was a real block or a real race**
+(2026-12-24; `/health` waited up to 2.1 s, and at most 0.14 s after):
+- `ProfileStore.list_all` returns **summaries**, without the `images`/`videos` lists, and keeps them
+  in memory by the record's inode and mtime. The records are 85 MB of JSON for 219 profiles, so it
+  parses only the ones that changed. `_list_lock` stops simultaneous page loads parsing them all.
+- `delete` takes the profile's lock. Off the loop, a reconcile that is already past its walk would
+  otherwise save the deleted profile's record back.
+- `get_or_generate` writes to a **unique** temp name. The old shared one was safe only because the
+  loop ran one thumbnail at a time. `THUMBNAIL_SLOTS` bounds how many images are decoded at once.
+- Use `asyncio.to_thread`, not plain `def` handlers. Those share a thread pool with every sync
+  dependency, so a few slow ones stall unrelated routes.
+
+`tests/api/test_routes_profiles.py` checks the rule itself: it records every disk call made on the
+event loop's thread. Add a row there for a new profile route.
+
 `/api/files` is also **paged** (`limit`, default 1000, plus a real `total`) — serialising the full
 tree was tens of megabytes of JSON for a table that shows a screenful.
 

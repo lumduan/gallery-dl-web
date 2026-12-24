@@ -6,6 +6,8 @@ fresh one per test — gets isolated state. Dependencies read from the request's
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import Request
 
 from gallery_dl_web.config import Settings
@@ -30,6 +32,10 @@ def get_pacing_store(request: Request) -> PacingStore:
 
 def get_job_manager(request: Request) -> JobManager:
     return request.app.state.job_manager  # type: ignore[no-any-return]
+
+
+def get_thumbnail_slots(request: Request) -> asyncio.Semaphore:
+    return request.app.state.thumbnail_slots  # type: ignore[no-any-return]
 
 
 def get_profile_store(request: Request) -> ProfileStore:
