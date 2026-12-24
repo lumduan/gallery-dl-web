@@ -70,7 +70,7 @@ unrelated container on the host hostage.
 - `backend/src/gallery_dl_web/gallerydl/session_watch.py` — notices a platform deleting the
   stored session cookie (a logout that otherwise reads as a rate limit).
 - `backend/src/gallery_dl_web/pacing/store.py` — operator pacing overrides (`<data_dir>/pacing.json`).
-- `backend/src/gallery_dl_web/files/index.py` — the downloads listing, off the event loop.
+- `backend/src/gallery_dl_web/files/index.py` — the downloads listing, from a saved index.
 - `backend/src/gallery_dl_web/api/routes_jobs.py` — SSE endpoint + zip.
 - `backend/src/gallery_dl_web/profiles/store.py` — per-profile `metadata.json` reconciliation.
 - `frontend/src/app/jobs/[id]/page.tsx` + `components/JobProgress.tsx` — SSE consumer.
@@ -381,12 +381,23 @@ every other request — SSE streams, `/api/jobs` — stalls with it. Observed li
 install with **427,009 files over NFS**; `GET /api/files` was doing exactly this and the main thread
 sat in uninterruptible disk sleep while the 5 s health probe timed out three times.
 
-`files/index.py` is the pattern, and all three parts are load-bearing:
-`asyncio.to_thread` (as `ProfileStore.reconcile` already did), a **single-flight lock**, and a short
-TTL. The lock is not an optimisation — moving the walk off the loop *removes* the accidental
-serialisation the block used to provide, so without it five page loads become five concurrent
-427k-file walks, strictly worse than the bug. `routes_profiles.py`'s zip build threads both halves
-for the same reason: it walks the profile *and* deflates every byte.
+**Off the loop was not enough for the listing, so it no longer walks at all.** In a thread behind a
+30 s cache, the walk still took more than 5 minutes on that install; Next's proxy gives up at 300 s,
+so `/downloads` ended in a 502 every time (2026-12-24). The cost is one `stat` per file, and
+`files/index.py` avoids it with a SQLite index in `data_dir`: **a folder's mtime moves whenever an
+entry is added, removed or renamed**, so a refresh stats the ~300 folders and re-reads only the ones
+that moved (measured on 538,846 files: 0.4 s, after a one-time build of minutes). A request waits at
+most 2 s, then answers with what is saved and `refreshing: true`, and the page asks again. Do not
+simplify these away; each has a test that fails without it:
+- subfolders are saved as `UNREAD` in the same transaction as their parent. An unchanged parent is
+  never listed again, so an interrupted build would otherwise lose them for good;
+- a folder that changed in the last 2 s is saved as `UNREAD`, because a second change can land in
+  the same mtime tick;
+- an unreadable root stops the refresh. It is a mount problem, not half a million deletions.
+
+Anything else that walks still needs `asyncio.to_thread` **and** single-flight: moving a walk off the
+loop removes the accidental serialisation the block used to provide. `routes_profiles.py`'s zip build
+threads both halves: it walks the profile *and* deflates every byte.
 
 `/api/files` is also **paged** (`limit`, default 1000, plus a real `total`) — serialising the full
 tree was tens of megabytes of JSON for a table that shows a screenful.
@@ -396,7 +407,7 @@ offload deleted.** "Start the listing, sleep, then time `/health`" fails because
 completes *inside that very sleep*, leaving the timer to measure an idle loop. "Launch both, assert
 `/health` finishes first" fails because ordering through `httpx` is decided by its own await points,
 not by the blocking. `tests/files/test_index.py` instead **counts how many times the loop got to run
-while a walk was in flight** — zero means blocked, dozens means threaded — which is the property
+while a refresh was in flight** — zero means blocked, dozens means threaded — which is the property
 itself rather than a proxy for it. Both it and the single-flight test were verified by sabotage.
 
 **Pacing is adaptive, and the shape of the problem is asymmetric.** Instagram gets ~30 posts per

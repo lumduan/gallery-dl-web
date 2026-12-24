@@ -10,24 +10,49 @@ function formatSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const REFRESH_POLL_MS = 3000;
+
 export function FileList() {
   const [data, setData] = useState<FileListResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    listFiles()
-      .then(setData)
-      .catch((e: unknown) => setErr(e instanceof Error ? e.message : "failed to load"));
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const next = await listFiles();
+        if (cancelled) return;
+        setData(next);
+        if (next.refreshing) timer = setTimeout(load, REFRESH_POLL_MS);
+      } catch (e: unknown) {
+        if (!cancelled) setErr(e instanceof Error ? e.message : "failed to load");
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   if (err) return <div className="alert alert-error">{err}</div>;
   if (data === null) return <p className="text-base-content/60">Loading…</p>;
   const files = data.files;
+  const refreshing = data.refreshing && (
+    <p className="text-sm text-base-content/60 pb-2" role="status">
+      <span className="loading loading-spinner loading-xs mr-2" aria-hidden />
+      Updating the list: {data.total.toLocaleString()} files so far. The first time can take
+      several minutes on a large library.
+    </p>
+  );
+  if (files.length === 0 && refreshing) return refreshing;
   if (files.length === 0)
     return <p className="text-base-content/60">No downloads yet. Submit a URL to get started.</p>;
 
   return (
     <div className="overflow-x-auto">
+      {refreshing}
       {data.truncated && (
         <p className="text-xs text-base-content/60 pb-2">
           Showing the {files.length.toLocaleString()} newest of{" "}

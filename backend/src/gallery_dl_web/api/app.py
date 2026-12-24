@@ -116,6 +116,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        app.state.file_index.close()
         gc_task.cancel()
         zip_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -131,7 +132,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.cookie_store = CookieStore(settings.cookies_path)
     app.state.pacing_store = PacingStore(settings.data_dir / "pacing.json", settings)
     app.state.profile_store = ProfileStore(settings)
-    app.state.file_index = FileIndex(settings.downloads_dir)
+    app.state.file_index = FileIndex(
+        settings.downloads_dir, settings.data_dir / "files-index.sqlite"
+    )
     app.state.job_manager = JobManager(
         settings, app.state.cookie_store, app.state.profile_store, app.state.pacing_store
     )
